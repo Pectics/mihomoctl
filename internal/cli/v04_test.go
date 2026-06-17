@@ -4,13 +4,17 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/coder/websocket"
 	"github.com/the-super-company/mihomoctl/internal/mihomo"
 )
 
@@ -195,6 +199,85 @@ func TestConnectionsWatchJSONEventFilterAndReconnectExhausted(t *testing.T) {
 	}
 }
 
+func TestConnectionsWatchJSONDoesNotDropSnapshotsWhenOutputBlocks(t *testing.T) {
+	const totalSnapshots = 50
+	firstWriteStarted := make(chan struct{})
+	releaseFirstWrite := make(chan struct{})
+	extraSnapshotsSent := make(chan struct{})
+	out := &blockingFirstWrite{
+		started: firstWriteStarted,
+		release: releaseFirstWrite,
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			t.Fatalf("accept websocket: %v", err)
+		}
+		defer conn.Close(websocket.StatusNormalClosure, "")
+		if err := conn.Write(r.Context(), websocket.MessageText, watchSnapshotJSON(t, "lossless-000")); err != nil {
+			t.Fatalf("write first snapshot: %v", err)
+		}
+		select {
+		case <-firstWriteStarted:
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for first NDJSON write")
+		}
+		for i := 1; i < totalSnapshots; i++ {
+			id := fmt.Sprintf("lossless-%03d", i)
+			if err := conn.Write(r.Context(), websocket.MessageText, watchSnapshotJSON(t, id)); err != nil {
+				t.Fatalf("write snapshot %s: %v", id, err)
+			}
+		}
+		close(extraSnapshotsSent)
+	}))
+	defer srv.Close()
+
+	client, err := newClient(config{endpoint: srv.URL, timeout: 2 * time.Second})
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := watchOnce(context.Background(), out, config{jsonOut: true, timeout: 2 * time.Second}, client, connectionsWatchOptions{interval: time.Millisecond})
+		errCh <- err
+	}()
+
+	select {
+	case <-firstWriteStarted:
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for first NDJSON write")
+	}
+	select {
+	case <-extraSnapshotsSent:
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for queued snapshots")
+	}
+	close(releaseFirstWrite)
+
+	select {
+	case <-errCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for watch to stop")
+	}
+
+	lines := strings.Fields(strings.TrimSpace(out.String()))
+	if len(lines) != totalSnapshots {
+		t.Fatalf("NDJSON event count = %d, want %d:\n%s", len(lines), totalSnapshots, out.String())
+	}
+	for i, line := range lines {
+		var event connectionWatchEvent
+		if err := json.Unmarshal([]byte(line), &event); err != nil {
+			t.Fatalf("invalid NDJSON line %d: %v\n%s", i, err, out.String())
+		}
+		wantID := fmt.Sprintf("lossless-%03d", i)
+		if len(event.Data.Connections) != 1 || event.Data.Connections[0].ID != wantID {
+			t.Fatalf("event %d connection ID = %+v, want %s\n%s", i, event.Data.Connections, wantID, out.String())
+		}
+	}
+}
+
 func TestConnectionsWatchLimitAppliesToJSONAppendAndTUI(t *testing.T) {
 	assertCLIError(t, run([]string{"conns", "watch", "--limit", "-1"}, &bytes.Buffer{}), exitUsage, "--limit must be >= 0")
 
@@ -314,6 +397,43 @@ func TestConnectionsWatchCanceledContextExitsCleanly(t *testing.T) {
 		t.Fatalf("canceled context should exit cleanly: %v", err)
 	}
 }
+
+type blockingFirstWrite struct {
+	mu      sync.Mutex
+	buf     bytes.Buffer
+	once    sync.Once
+	started chan struct{}
+	release chan struct{}
+}
+
+func (w *blockingFirstWrite) Write(p []byte) (int, error) {
+	w.once.Do(func() {
+		close(w.started)
+		<-w.release
+	})
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.Write(p)
+}
+
+func (w *blockingFirstWrite) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.String()
+}
+
+func watchSnapshotJSON(t *testing.T, id string) []byte {
+	t.Helper()
+	b, err := json.Marshal(map[string]any{"connections": []map[string]any{
+		testConnection(id, "2026-05-07T01:00:00Z", "tcp", "192.0.2.10", "51000", "142.250.72.14", "443", id+".example", "MATCH", []string{"Proxy"}, 100, 200),
+	}})
+	if err != nil {
+		t.Fatalf("marshal watch snapshot: %v", err)
+	}
+	return b
+}
+
+var _ io.Writer = (*blockingFirstWrite)(nil)
 
 func decodeTestConnections(t *testing.T) struct {
 	Connections []mihomo.Connection `json:"connections"`

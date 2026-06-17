@@ -114,9 +114,34 @@ func watchOnce(ctx context.Context, out io.Writer, cfg config, client *mihomo.Cl
 		return false, err
 	}
 	defer watch.Close()
+	if cfg.jsonOut {
+		return consumeConnectionWatchJSON(ctx, out, cfg, opts, watch)
+	}
 	return streaming.ConsumeLatest(ctx, cfg.timeout, watch.Read, func(event mihomo.WatchEvent) error {
 		return writeConnectionWatchEvent(out, cfg, opts, event)
 	})
+}
+
+func consumeConnectionWatchJSON(ctx context.Context, out io.Writer, cfg config, opts connectionsWatchOptions, watch *mihomo.ConnectionsWatch) (bool, error) {
+	hadEvent := false
+	for {
+		readCtx := ctx
+		var cancelRead context.CancelFunc
+		if cfg.timeout > 0 {
+			readCtx, cancelRead = context.WithTimeout(ctx, cfg.timeout)
+		}
+		event, err := watch.Read(readCtx)
+		if cancelRead != nil {
+			cancelRead()
+		}
+		if err != nil {
+			return hadEvent, err
+		}
+		if err := writeConnectionWatchEvent(out, cfg, opts, event); err != nil {
+			return hadEvent, err
+		}
+		hadEvent = true
+	}
 }
 
 func streamErrorAndSuppress(out io.Writer, cfg config, code int, errCode, msg string, details any) error {
