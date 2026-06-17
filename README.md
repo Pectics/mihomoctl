@@ -61,6 +61,8 @@ If your controller is not on `127.0.0.1:9090`, also set `MIHOMOCTL_ENDPOINT`:
 export MIHOMOCTL_ENDPOINT='http://127.0.0.1:9090'
 ```
 
+When `MIHOMOCTL_SECRET` is set, mihomoctl refuses to send it to a non-loopback `http://` endpoint. Use `https://` or an SSH tunnel for remote controllers. For a trusted legacy or lab setup only, set `MIHOMOCTL_ALLOW_INSECURE_HTTP_SECRET=1` to opt in to sending the Bearer secret over remote plaintext HTTP.
+
 ## Verify the controller is reachable
 
 ```bash
@@ -484,6 +486,7 @@ Human-readable output is **never** part of the contract. Don't script against it
 | Error | What it means | Fix |
 | --- | --- | --- |
 | `cannot connect to mihomo at <url>` | Controller not running or wrong endpoint | Verify `external-controller:` in mihomo config; check `MIHOMOCTL_ENDPOINT`. |
+| `refusing to send Bearer secret to non-loopback insecure endpoint` | Secret would be sent over remote plaintext HTTP | Use HTTPS or an SSH tunnel; only for trusted legacy/lab setups, set `MIHOMOCTL_ALLOW_INSECURE_HTTP_SECRET=1`. |
 | `controller returned 401` | Auth failed | Set `MIHOMOCTL_SECRET` to mihomo's `secret:` value. |
 | `invalid mode "<arg>"; expected rule, global, or direct` | Bad mode argument | Use one of the three valid modes. |
 | `group "XYZ" not found, available: A, B, C` | Group name typo | `mihomoctl proxy list` for valid names. |

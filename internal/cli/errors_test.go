@@ -43,6 +43,70 @@ func TestDecodeFailureExitCode(t *testing.T) {
 	assertCLIError(t, err, exitSoftware, "cannot decode")
 }
 
+func TestRemoteHTTPSecretRejectedBeforeDial(t *testing.T) {
+	t.Setenv("MIHOMOCTL_SECRET", "secret")
+	err := run([]string{"--endpoint", "http://192.0.2.10:9090", "status"}, &bytes.Buffer{})
+	assertCLIError(t, err, exitUsage, "refusing to send Bearer secret")
+	assertCLIError(t, err, exitUsage, "https")
+	assertCLIError(t, err, exitUsage, "SSH tunnel")
+	assertCLIError(t, err, exitUsage, "MIHOMOCTL_ALLOW_INSECURE_HTTP_SECRET=1")
+}
+
+func TestRemoteHTTPSecretEnvOverrideAllowsDial(t *testing.T) {
+	t.Setenv("MIHOMOCTL_SECRET", "secret")
+	t.Setenv("MIHOMOCTL_ALLOW_INSECURE_HTTP_SECRET", "1")
+	err := run([]string{"--endpoint", "http://192.0.2.10:1", "--timeout", "1ms", "status"}, &bytes.Buffer{})
+	assertCLIError(t, err, exitTempFail, "cannot connect")
+}
+
+func TestEndpointSecurityAllowList(t *testing.T) {
+	tests := []struct {
+		name     string
+		endpoint string
+		secret   string
+		allow    bool
+	}{
+		{
+			name:     "loopback IPv4 HTTP with secret",
+			endpoint: "http://127.0.0.1:9090",
+			secret:   "secret",
+		},
+		{
+			name:     "loopback IPv6 HTTP with secret",
+			endpoint: "http://[::1]:9090",
+			secret:   "secret",
+		},
+		{
+			name:     "localhost HTTP with secret",
+			endpoint: "http://localhost:9090",
+			secret:   "secret",
+		},
+		{
+			name:     "remote HTTPS with secret",
+			endpoint: "https://controller.example.test:9090",
+			secret:   "secret",
+		},
+		{
+			name:     "remote HTTP without secret",
+			endpoint: "http://192.0.2.10:9090",
+		},
+		{
+			name:     "remote HTTP with env override",
+			endpoint: "http://192.0.2.10:9090",
+			secret:   "secret",
+			allow:    true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateEndpointSecurity(tt.endpoint, tt.secret, tt.allow)
+			if err != nil {
+				t.Fatalf("validateEndpointSecurity: %v", err)
+			}
+		})
+	}
+}
+
 func TestRunUsesCentralErrorRenderer(t *testing.T) {
 	var out, errOut bytes.Buffer
 	code := Run([]string{"status", "extra"}, &out, &errOut)

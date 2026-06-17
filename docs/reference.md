@@ -36,6 +36,7 @@ These apply to every command.
 | --- | --- | --- | --- |
 | `--endpoint <url>` | `MIHOMOCTL_ENDPOINT` | `http://127.0.0.1:9090` | mihomo external-controller URL. |
 | `--secret <value>` | `MIHOMOCTL_SECRET` | _none_ | mihomo controller secret. **Use env. The flag value leaks into shell history and process listings.** |
+| _none_ | `MIHOMOCTL_ALLOW_INSECURE_HTTP_SECRET` | _none_ | Set to `1` only for trusted legacy/lab setups that must send a Bearer secret to a non-loopback `http://` controller. Prefer HTTPS or an SSH tunnel. |
 | `--timeout <duration>` | _none_ | `5s` | HTTP request timeout for controller calls (cobra layer). Distinct from `group delay --delay-timeout`, which is the mihomo-side delay-probe timeout. For `group delay`, the request timeout is auto-extended to at least `delay-timeout + 1s` unless `--timeout` is set explicitly. |
 | `--json` | _none_ | off | Emit stable JSON instead of human-readable output. See [Stability and JSON contract](#stability-and-json-contract). |
 | `--help`, `-h` | _none_ | _none_ | Print help and exit 0. Supported at root (`mihomoctl --help`) and on each subcommand group (`mihomoctl proxy --help`, `mihomoctl group --help`, `mihomoctl connections --help`, `mihomoctl mode --help`). |
@@ -63,6 +64,8 @@ mihomoctl reads the controller secret from `MIHOMOCTL_SECRET`. The `--secret` fl
 If your mihomo config has no `secret:`, mihomoctl makes unauthenticated requests. The tool does not pre-validate that a secret is required — it sends the request and surfaces auth failures from the controller's response (see [Exit codes](#exit-codes), code 77).
 
 If the controller is not on `127.0.0.1:9090`, set `MIHOMOCTL_ENDPOINT` (or `--endpoint`).
+
+When a secret is configured, mihomoctl refuses to send it to a non-loopback `http://` endpoint. Use `https://` or an SSH tunnel for remote controllers. For a trusted legacy or lab setup only, set `MIHOMOCTL_ALLOW_INSECURE_HTTP_SECRET=1` to opt in to sending the Bearer secret over remote plaintext HTTP.
 
 ### Secret material guard (contract — ADR-0002 boundary)
 
@@ -1560,6 +1563,7 @@ Migration: scripts that grep `stderr` for human wording continue to work — the
 | Error | Exit | Fix |
 | --- | --- | --- |
 | `cannot connect to mihomo at <url>; check --endpoint or whether external-controller is enabled: ...` | 75 | mihomo not running, wrong endpoint, or firewall. Check `external-controller:` in mihomo config; check `MIHOMOCTL_ENDPOINT`. |
+| `refusing to send Bearer secret to non-loopback insecure endpoint ...` | 64 | Use HTTPS or an SSH tunnel for remote controllers. For a trusted legacy/lab setup only, set `MIHOMOCTL_ALLOW_INSECURE_HTTP_SECRET=1`. |
 | `missing/invalid secret; set MIHOMOCTL_SECRET, or use --secret <value> if you accept the leak risk` | 77 | Auth failed. Set `MIHOMOCTL_SECRET` to mihomo's `secret:` value, or unset if config has no secret. |
 | `invalid mode "<arg>"; expected rule, global, or direct` | 64 | Use one of the three valid modes. |
 | `group "XYZ" not found, available: ...` | 66 | Run `mihomoctl proxy list` for valid group names. |

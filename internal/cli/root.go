@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -32,11 +34,12 @@ const (
 )
 
 type config struct {
-	endpoint        string
-	secret          string
-	jsonOut         bool
-	timeout         time.Duration
-	timeoutExplicit bool
+	endpoint                string
+	secret                  string
+	jsonOut                 bool
+	timeout                 time.Duration
+	timeoutExplicit         bool
+	allowInsecureHTTPSecret bool
 }
 
 func Run(args []string, out, errOut io.Writer) int {
@@ -94,11 +97,36 @@ func newRootCommandWithConfig(out io.Writer) (*cobra.Command, *config) {
 }
 
 func newClient(cfg config) (*mihomo.Client, error) {
+	if err := validateEndpointSecurity(cfg.endpoint, cfg.secret, cfg.allowInsecureHTTPSecret); err != nil {
+		return nil, usage("%v", err)
+	}
 	client, err := mihomo.New(cfg.endpoint, cfg.secret, cfg.timeout)
 	if err != nil {
 		return nil, usage("%v", err)
 	}
 	return client, nil
+}
+
+func validateEndpointSecurity(endpoint, secret string, allowInsecureHTTPSecret bool) error {
+	if secret == "" || allowInsecureHTTPSecret {
+		return nil
+	}
+	base, err := url.Parse(endpoint)
+	if err != nil || base.Scheme == "" || base.Host == "" {
+		return nil
+	}
+	if !strings.EqualFold(base.Scheme, "http") || isLoopbackHost(base.Hostname()) {
+		return nil
+	}
+	return fmt.Errorf("refusing to send Bearer secret to non-loopback insecure endpoint %q; use https, an SSH tunnel, or set MIHOMOCTL_ALLOW_INSECURE_HTTP_SECRET=1 if you accept the risk", base.String())
+}
+
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func normalizeCobraErr(err error) error {
@@ -131,6 +159,7 @@ func runWithClient(cmd *cobra.Command, cfg *config, fn func(context.Context, *mi
 	if !flags.Changed("secret") {
 		resolved.secret = os.Getenv("MIHOMOCTL_SECRET")
 	}
+	resolved.allowInsecureHTTPSecret = os.Getenv("MIHOMOCTL_ALLOW_INSECURE_HTTP_SECRET") == "1"
 	client, err := newClient(resolved)
 	if err != nil {
 		return err
